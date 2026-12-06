@@ -312,9 +312,23 @@ function readingStyle(style: string): string {
     .trim();
 }
 
+// Atsumaru displays a quote bar beside standalone bracketed lines. Its
+// paragraph API can return those lines as ordinary strings without any CSS.
+const bracketedLine = /^\[[^[\]\r\n]+\]$/;
+const quoteBarStyle =
+  'border-left:4px solid rgba(128,128,128,.38);padding-left:12px;border-radius:2px';
+
+function paragraphHtml(html: string, quote: boolean): string {
+  const style = quote ? ' style="' + quoteBarStyle + '"' : '';
+  return '<p' + style + '>' + html + '</p>';
+}
+
 function renderParagraph(text: string): string {
   if (!chapterMarkup.test(text)) {
-    return '<p>' + escapeHtml(text).replace(/\r\n?|\n/g, '<br>') + '</p>';
+    return paragraphHtml(
+      escapeHtml(text).replace(/\r\n?|\n/g, '<br>'),
+      bracketedLine.test(text),
+    );
   }
 
   const $ = load(text, null, false);
@@ -351,8 +365,25 @@ function renderParagraph(text: string): string {
     $(el).replaceWith(escapeHtml($(el).attr('alt') || ''));
   });
   if (!$.root().text().trim() && !$('img, hr').length) return '';
-  const html = $.root().html() || '';
-  return $(blockTags.join(',')).length ? html : '<p>' + html + '</p>';
+  const blocks = $(blockTags.join(','));
+  if (!blocks.length) {
+    return paragraphHtml(
+      $.root().html() || '',
+      !$('br, img').length && bracketedLine.test($.root().text().trim()),
+    );
+  }
+  $('p, div, blockquote').each((_, el) => {
+    const node = $(el);
+    if (
+      bracketedLine.test(node.text().trim()) &&
+      !node.find('br, img, ' + blockTags.join(',')).length &&
+      !node.parents('[style]').length
+    ) {
+      // Put the source's inline declarations last so its own styling wins.
+      node.attr('style', quoteBarStyle + ';' + (node.attr('style') || ''));
+    }
+  });
+  return $.root().html() || '';
 }
 
 function parseChapterBody(data: unknown): string {
@@ -375,7 +406,7 @@ class Atsumaru implements Plugin.PluginBase {
   name = 'Atsumaru';
   icon = 'src/en/atsumaru/icon.png';
   site = 'https://atsu.moe';
-  version = '1.1.1';
+  version = '1.1.2';
 
   async popularNovels(
     pageNo: number,
