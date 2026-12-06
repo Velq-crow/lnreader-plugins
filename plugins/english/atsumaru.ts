@@ -290,6 +290,28 @@ function chapterUrl(value: string, isImage: boolean): string | undefined {
   }
 }
 
+// Keep typography and box decoration in readers that support inline CSS.
+// Only simple CSS values and numeric colour functions belong in these styles.
+const readingStyleProperty =
+  /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?|border-radius|padding(?:-(?:top|right|bottom|left))?|margin(?:-(?:top|right|bottom|left))?|text-(?:align|decoration|indent)|font-(?:style|weight|size)|line-height|white-space)$/i;
+const readingStyleValue =
+  /^(?:[a-z0-9#.,%+\s-]|(?:rgba?|hsla?)\([\d.%+,/\s-]+\))+$/i;
+
+function readingStyle(style: string): string {
+  return style
+    .split(';')
+    .filter(declaration => {
+      const separator = declaration.indexOf(':');
+      if (separator < 0) return false;
+      return (
+        readingStyleProperty.test(declaration.slice(0, separator).trim()) &&
+        readingStyleValue.test(declaration.slice(separator + 1).trim())
+      );
+    })
+    .join(';')
+    .trim();
+}
+
 function renderParagraph(text: string): string {
   if (!chapterMarkup.test(text)) {
     return '<p>' + escapeHtml(text).replace(/\r\n?|\n/g, '<br>') + '</p>';
@@ -313,6 +335,10 @@ function renderParagraph(text: string): string {
         const url = chapterUrl(el.attribs[attr], el.name === 'img');
         if (url) node.attr(attr, url);
         else node.removeAttr(attr);
+      } else if (attr === 'style') {
+        const style = readingStyle(el.attribs.style);
+        if (style) node.attr('style', style);
+        else node.removeAttr('style');
       } else if (
         !globalAttributes.includes(attr) &&
         !attributesByTag[el.name]?.includes(attr)
@@ -349,7 +375,7 @@ class Atsumaru implements Plugin.PluginBase {
   name = 'Atsumaru';
   icon = 'src/en/atsumaru/icon.png';
   site = 'https://atsu.moe';
-  version = '1.1.0';
+  version = '1.1.1';
 
   async popularNovels(
     pageNo: number,
