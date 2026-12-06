@@ -1,3 +1,4 @@
+import { load } from 'cheerio';
 import { fetchApi } from '@libs/fetch';
 import { Plugin } from '@/types/plugin';
 import { NovelStatus } from '@libs/novelStatus';
@@ -251,11 +252,83 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/**
- * Chapter body from GET /api/read/novelChapter: the text arrives as an
- * array of plain-text paragraphs, wrapped into <p> HTML (escaped — the
- * paragraphs are raw text, not HTML).
- */
+// A paragraph may contain literal angle-bracketed names. Only interpret it as
+// HTML when it contains a recognised closing tag or a standalone HTML element.
+const blockTags =
+  'p div section article aside figure figcaption blockquote pre h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table caption thead tbody tfoot tr th td details summary hr'.split(
+    ' ',
+  );
+const inlineTags =
+  'a b strong i em u s del ins mark small sub sup ruby rt rp code kbd span q cite abbr time br wbr img'.split(
+    ' ',
+  );
+const tags = blockTags.concat(inlineTags);
+const chapterTags = new Set(tags);
+const globalAttributes = ['class', 'title', 'lang', 'dir', 'id'];
+const cellAttributes = ['colspan', 'rowspan', 'scope'];
+const attributesByTag: Record<string, string[]> = {
+  img: ['alt', 'width', 'height'],
+  th: cellAttributes,
+  td: cellAttributes,
+  ol: ['start', 'reversed', 'type'],
+  li: ['value'],
+};
+const chapterMarkup = new RegExp(
+  '</(?:' + tags.join('|') + ')\\s*>|<(?:br|wbr|hr|img)(?=[\\s/>])',
+  'i',
+);
+
+function chapterUrl(value: string, isImage: boolean): string | undefined {
+  if (!value.trim()) return;
+  if (!isImage && value.startsWith('#')) return value;
+  try {
+    const base = isImage && value.startsWith('/static/') ? CDN : SITE;
+    const url = new URL(value, base);
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.href;
+  } catch {
+    // A malformed link should not hide its text or the rest of the chapter.
+  }
+}
+
+function renderParagraph(text: string): string {
+  if (!chapterMarkup.test(text)) {
+    return '<p>' + escapeHtml(text).replace(/\r\n?|\n/g, '<br>') + '</p>';
+  }
+
+  const $ = load(text, null, false);
+  $(
+    'script, style, iframe, object, embed, template, svg, math, noscript, textarea, title, xmp, noembed, noframes, plaintext',
+  ).remove();
+  $('*').each((_, el) => {
+    const node = $(el);
+    if (!chapterTags.has(el.name)) {
+      node.replaceWith(node.contents());
+      return;
+    }
+    for (const attr of Object.keys(el.attribs)) {
+      if (
+        (el.name === 'img' && attr === 'src') ||
+        (el.name === 'a' && attr === 'href')
+      ) {
+        const url = chapterUrl(el.attribs[attr], el.name === 'img');
+        if (url) node.attr(attr, url);
+        else node.removeAttr(attr);
+      } else if (
+        !globalAttributes.includes(attr) &&
+        !attributesByTag[el.name]?.includes(attr)
+      ) {
+        node.removeAttr(attr);
+      }
+    }
+  });
+  $('img:not([src])').each((_, el) => {
+    $(el).replaceWith(escapeHtml($(el).attr('alt') || ''));
+  });
+  if (!$.root().text().trim() && !$('img, hr').length) return '';
+  const html = $.root().html() || '';
+  return $(blockTags.join(',')).length ? html : '<p>' + html + '</p>';
+}
+
 function parseChapterBody(data: unknown): string {
   const res = data as { readNovelChapter?: { paragraphs?: string[] } };
   const rc = res.readNovelChapter;
@@ -266,9 +339,9 @@ function parseChapterBody(data: unknown): string {
   for (const p of rc.paragraphs) {
     if (typeof p !== 'string') continue;
     const trimmed = p.trim();
-    if (trimmed) parts.push('<p>' + escapeHtml(trimmed) + '</p>');
+    if (trimmed) parts.push(renderParagraph(trimmed));
   }
-  return parts.join('\n');
+  return parts.filter(Boolean).join('\n');
 }
 
 class Atsumaru implements Plugin.PluginBase {
@@ -276,7 +349,7 @@ class Atsumaru implements Plugin.PluginBase {
   name = 'Atsumaru';
   icon = 'src/en/atsumaru/icon.png';
   site = 'https://atsu.moe';
-  version = '1.0.1';
+  version = '1.1.0';
 
   async popularNovels(
     pageNo: number,
