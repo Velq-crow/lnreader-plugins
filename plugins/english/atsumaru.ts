@@ -318,16 +318,24 @@ const bracketedLine = /^\[[^[\]\r\n]+\]$/;
 const quoteBarStyle =
   'border-left:4px solid rgba(128,128,128,.38);padding-left:12px;border-radius:2px';
 
-function paragraphHtml(html: string, quote: boolean): string {
-  const style = quote ? ' style="' + quoteBarStyle + '"' : '';
+function paragraphHtml(html: string, quote: boolean, italic = false): string {
+  const styles: string[] = [];
+  if (quote) styles.push(quoteBarStyle);
+  if (italic) styles.push('font-style:italic');
+  const style = styles.length ? ' style="' + styles.join(';') + '"' : '';
   return '<p' + style + '>' + html + '</p>';
 }
 
-function renderParagraph(text: string): string {
+/**
+ * `speech` is a speaker's line (kind "constellation"): italic, never the
+ * quote bar, even when it is a standalone bracketed line.
+ */
+function renderParagraph(text: string, speech = false): string {
   if (!chapterMarkup.test(text)) {
     return paragraphHtml(
       escapeHtml(text).replace(/\r\n?|\n/g, '<br>'),
-      bracketedLine.test(text),
+      !speech && bracketedLine.test(text),
+      speech,
     );
   }
 
@@ -369,12 +377,16 @@ function renderParagraph(text: string): string {
   if (!blocks.length) {
     return paragraphHtml(
       $.root().html() || '',
-      !$('br, img').length && bracketedLine.test($.root().text().trim()),
+      !speech &&
+        !$('br, img').length &&
+        bracketedLine.test($.root().text().trim()),
+      speech,
     );
   }
   $('p, div, blockquote').each((_, el) => {
     const node = $(el);
     if (
+      !speech &&
       bracketedLine.test(node.text().trim()) &&
       !node.find('br, img, ' + blockTags.join(',')).length &&
       !node.parents('[style]').length
@@ -468,9 +480,10 @@ function groupHtml(group: Group): string {
  *   kinds[i]  "note" is a muted translator note; "window" (bordered box,
  *             first line is its title) and "quote" (bar on the left) group
  *             consecutive paragraphs of the same kind into one block.
- *             Everything else, including "system" and "constellation"
- *             lines, goes through renderParagraph like prose, which also
- *             handles HTML inside a paragraph and the bar on bracketed lines.
+ *             "constellation" (a speaker's bracketed line) is italic with
+ *             no bar. Everything else, including "system" lines, goes
+ *             through renderParagraph like prose, which also handles HTML
+ *             inside a paragraph and the bar on standalone bracketed lines.
  *   images[]  illustrations, each placed before paragraphs[at].
  */
 function parseChapterBody(data: unknown): string {
@@ -527,7 +540,7 @@ function parseChapterBody(data: unknown): string {
       out.push(`<p style="${NOTE_STYLE}">${escapeHtml(text)}</p>`);
       continue;
     }
-    const html = renderParagraph(text);
+    const html = renderParagraph(text, kind === 'constellation');
     if (html) out.push(html);
   }
   flush();
@@ -539,7 +552,7 @@ class Atsumaru implements Plugin.PluginBase {
   name = 'Atsumaru';
   icon = 'src/en/atsumaru/icon.png';
   site = 'https://atsu.moe';
-  version = '1.1.3';
+  version = '1.1.4';
 
   async popularNovels(
     pageNo: number,
