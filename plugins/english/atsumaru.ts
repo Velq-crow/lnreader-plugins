@@ -251,24 +251,158 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/"/g, '&quot;');
+}
+
+type ChapterImage = {
+  /** Inserted before paragraphs[at]; paragraphs.length means "at the end". */
+  at?: number;
+  alt?: string;
+  /** Path under the CDN's /static/ root, e.g. "novel-images/<hash>.avif". */
+  key?: string;
+  caption?: string;
+};
+
+type NovelChapterResponse = {
+  readNovelChapter?: {
+    paragraphs?: string[];
+    /**
+     * Parallel to paragraphs. "" is prose; the site's reader also knows
+     * "note", "system", "constellation", "quote" and "window".
+     */
+    kinds?: string[];
+    images?: ChapterImage[];
+  };
+};
+
+// Inline styles, not a <style> block: they survive in every reader that
+// takes the plugin's HTML, and they do not depend on the reader's theme.
+const EDGE = 'rgba(128,128,128,.5)';
+const WINDOW_STYLE = `margin:1em 0;padding:.75em 1em;border:1px solid ${EDGE};border-radius:6px;`;
+const QUOTE_STYLE = `margin:1em 0;padding-left:1em;border-left:4px solid ${EDGE};`;
+const TITLE_STYLE = 'text-align:center;font-weight:600;text-indent:0;';
+const FLUSH_STYLE = 'text-indent:0;';
+const CENTER_STYLE = 'text-align:center;text-indent:0;';
+const NOTE_STYLE = 'opacity:.7;text-indent:0;';
+const SPEECH_STYLE = 'font-style:italic;';
+
+/** CDN url for an image key, or undefined for anything that is not a plain path. */
+function imageUrl(key: unknown): string | undefined {
+  if (typeof key !== 'string') return undefined;
+  const path = key.replace(/^\/+/, '');
+  if (!path || path.indexOf('..') >= 0 || path.indexOf(':') >= 0) {
+    return undefined;
+  }
+  return CDN + path;
+}
+
+function imageHtml(img: ChapterImage): string {
+  const src = imageUrl(img.key);
+  if (!src) return '';
+  const alt = typeof img.alt === 'string' ? img.alt : '';
+  const caption = typeof img.caption === 'string' ? img.caption.trim() : '';
+  return (
+    '<figure style="margin:1em 0;text-align:center;">' +
+    `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" ` +
+    'style="max-width:100%;height:auto;">' +
+    (caption
+      ? `<figcaption style="font-size:.85em;opacity:.75;">${escapeHtml(
+          caption,
+        )}</figcaption>`
+      : '') +
+    '</figure>'
+  );
+}
+
+type Group = { kind: 'window' | 'quote'; texts: string[] };
+
+/** A run of consecutive "window" or "quote" paragraphs, as one framed block. */
+function groupHtml(group: Group): string {
+  const last = group.texts.length - 1;
+  const items = group.texts.map((text, i) => {
+    let style = group.kind === 'window' && i === 0 ? TITLE_STYLE : FLUSH_STYLE;
+    if (i === last) style += 'margin-bottom:0;';
+    return `<p style="${style}">${escapeHtml(text)}</p>`;
+  });
+  const frame = group.kind === 'window' ? WINDOW_STYLE : QUOTE_STYLE;
+  return `<div style="${frame}">${items.join('')}</div>`;
+}
+
+function paragraphHtml(kind: string, text: string): string {
+  const body = escapeHtml(text);
+  if (kind === 'note') return `<p style="${NOTE_STYLE}">${body}</p>`;
+  if (kind === 'system') return `<p style="${CENTER_STYLE}">${body}</p>`;
+  if (kind === 'constellation') return `<p style="${SPEECH_STYLE}">${body}</p>`;
+  return `<p>${body}</p>`;
+}
+
 /**
- * Chapter body from GET /api/read/novelChapter: the text arrives as an
- * array of plain-text paragraphs, wrapped into <p> HTML (escaped — the
- * paragraphs are raw text, not HTML).
+ * Chapter body from GET /api/read/novelChapter. The text arrives as an
+ * array of plain-text paragraphs (escaped here — they are raw text, not
+ * HTML), plus two side arrays the site's own reader uses:
+ *   kinds[i]  how paragraph i is drawn: "note" (translator note, muted),
+ *             "system" (centered game message), "constellation" (a
+ *             speaker's bracketed line, italic), and the framed blocks
+ *             "window" (bordered box, first line is its title) and
+ *             "quote" (bar on the left), where consecutive paragraphs of
+ *             the same kind share one block. Anything else is prose.
+ *   images[]  illustrations, each placed before paragraphs[at].
  */
 function parseChapterBody(data: unknown): string {
-  const res = data as { readNovelChapter?: { paragraphs?: string[] } };
+  const res = data as NovelChapterResponse;
   const rc = res.readNovelChapter;
   if (!rc || !Array.isArray(rc.paragraphs)) {
     throw new Error('Chapter response had an unexpected shape');
   }
-  const parts: string[] = [];
-  for (const p of rc.paragraphs) {
-    if (typeof p !== 'string') continue;
-    const trimmed = p.trim();
-    if (trimmed) parts.push('<p>' + escapeHtml(trimmed) + '</p>');
+  const paragraphs = rc.paragraphs;
+  const kinds = Array.isArray(rc.kinds) ? rc.kinds : [];
+
+  const imagesAt = new Map<number, string[]>();
+  if (Array.isArray(rc.images)) {
+    for (const img of rc.images) {
+      if (!img || typeof img !== 'object') continue;
+      const html = imageHtml(img);
+      if (!html) continue;
+      const raw =
+        typeof img.at === 'number' && isFinite(img.at) ? Math.floor(img.at) : 0;
+      const at = Math.min(Math.max(raw, 0), paragraphs.length);
+      const list = imagesAt.get(at);
+      if (list) list.push(html);
+      else imagesAt.set(at, [html]);
+    }
   }
-  return parts.join('\n');
+
+  const out: string[] = [];
+  let group: Group | undefined;
+  const flush = () => {
+    if (group) out.push(groupHtml(group));
+    group = undefined;
+  };
+
+  for (let i = 0; i <= paragraphs.length; i++) {
+    const images = imagesAt.get(i);
+    if (images) {
+      flush();
+      for (const html of images) out.push(html);
+    }
+    if (i === paragraphs.length) break;
+    const p = paragraphs[i];
+    if (typeof p !== 'string') continue;
+    const text = p.trim();
+    if (!text) continue;
+    const kind = typeof kinds[i] === 'string' ? kinds[i] : '';
+    if (kind === 'window' || kind === 'quote') {
+      if (group && group.kind !== kind) flush();
+      if (!group) group = { kind, texts: [] };
+      group.texts.push(text);
+      continue;
+    }
+    flush();
+    out.push(paragraphHtml(kind, text));
+  }
+  flush();
+  return out.join('\n');
 }
 
 class Atsumaru implements Plugin.PluginBase {
@@ -276,7 +410,7 @@ class Atsumaru implements Plugin.PluginBase {
   name = 'Atsumaru';
   icon = 'src/en/atsumaru/icon.png';
   site = 'https://atsu.moe';
-  version = '1.0.1';
+  version = '1.1.0';
 
   async popularNovels(
     pageNo: number,
